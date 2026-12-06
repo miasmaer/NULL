@@ -7,7 +7,7 @@
    ┼#┼ ┼:┼ ┼#┼ ┼#┼    ┼:┼ ┼#┼        ┼#┼
   ┼#┼  ┼#┼#┼# ┼#┼    ┼#┼ ┼#┼        ┼#┼
  #┼#   #┼#┼# #┼#    #┼# #┼#        #┼#
-###    ####  ########  ########## ##########
+###    ####  ########  ########## ##########  version 1.0.0
 ```
 
 A lightweight, root-only command-line packet sniffer for Linux. *NULL* captures live traffic with `libpcap`, decodes it enough to be useful, and shows it either as a live-scrolling, color-coded `ncurses` dashboard or as plain streamed text — with optional CSV logging on the side.
