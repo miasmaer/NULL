@@ -36,7 +36,8 @@ void CsvLogger::log(const Packet& pkt)
 {
     if (limit_ > 0 && written_.load(std::memory_order_relaxed) >= limit_) return;
 
-    std::time_t t = std::time(nullptr);
+    std::time_t t = pkt.timestamp > 0.0
+        ? static_cast<std::time_t>(pkt.timestamp) : std::time(nullptr);
     char tbuf[16];
     std::strftime(tbuf, sizeof(tbuf), "%H:%M:%S", std::localtime(&t));
 

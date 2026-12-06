@@ -3,12 +3,14 @@
 #include "packet.hpp"
 #include "tui.hpp"
 #include "csv_logger.hpp"
+#include "pcap_writer.hpp"
 
 #include <iostream>
 #include <memory>
 #include <thread>
 #include <stdexcept>
 #include <csignal>
+#include <filesystem>
 
 static Sniffer* g_sniffer = nullptr;
 static Tui*     g_tui     = nullptr;
@@ -25,7 +27,7 @@ static std::string build_bpf(const CliOptions& opts)
     if (opts.port)            parts.push_back("port " + std::to_string(opts.port));
     if (!opts.host.empty())   parts.push_back("host " + opts.host);
     std::vector<std::string> proto_filters;
-    if (opts.only_dns)        proto_filters.push_back("port 53");
+    if (opts.only_dns)        proto_filters.push_back("port 53 or port 5353 or port 5355");
     if (opts.only_http)       proto_filters.push_back("tcp port 80");
     if (opts.only_https)      proto_filters.push_back("tcp port 443");
     if (opts.only_icmp)       proto_filters.push_back("icmp or icmp6");
@@ -48,7 +50,13 @@ static std::string build_bpf(const CliOptions& opts)
 static void print_packet_plain(const Packet& pkt)
 {
     std::string proto;
-    if      (pkt.is_dns())             proto = "DNS";
+    if      (!pkt.application_protocol.empty()) proto = pkt.application_protocol;
+    else if (pkt.is_dhcp())            proto = "DHCP";
+    else if (pkt.is_mdns())            proto = "MDNS";
+    else if (pkt.is_llmnr())           proto = "LLMNR";
+    else if (pkt.is_dns())             proto = "DNS";
+    else if (pkt.is_ssh())             proto = "SSH";
+    else if (pkt.is_smb())             proto = "SMB";
     else if (pkt.is_https())           proto = "TLS";
     else if (pkt.is_http())            proto = "HTTP";
     else if (pkt.proto == Proto::UDP)  proto = "UDP";
@@ -81,6 +89,21 @@ int main(int argc, char** argv)
 
     if (opts.show_help)    { print_help(argv[0]); return 0; }
     if (opts.show_version) { print_version();      return 0; }
+    if (opts.replay_speed > 0.0 && opts.read_pcap.empty()) {
+        std::cerr << "Error: --speed requires -r <file>\n";
+        return 1;
+    }
+    if (!opts.read_pcap.empty() && !opts.write_pcap.empty()) {
+        std::error_code path_error;
+        bool same_path = std::filesystem::absolute(opts.read_pcap, path_error).lexically_normal() ==
+                         std::filesystem::absolute(opts.write_pcap, path_error).lexically_normal();
+        if (!same_path && std::filesystem::exists(opts.write_pcap, path_error))
+            same_path = std::filesystem::equivalent(opts.read_pcap, opts.write_pcap, path_error);
+        if (same_path) {
+            std::cerr << "Error: input and output pcap paths must differ\n";
+            return 1;
+        }
+    }
 
     if (opts.list_ifaces) {
         try {
@@ -96,6 +119,8 @@ int main(int argc, char** argv)
     CaptureOptions cap;
     cap.interface  = opts.interface;
     cap.bpf_filter = build_bpf(opts);
+    cap.read_pcap  = opts.read_pcap;
+    cap.replay_speed = opts.replay_speed;
     cap.promisc    = true;
     cap.snaplen    = SNAPLEN;
     cap.timeout_ms = 1;
@@ -105,7 +130,7 @@ int main(int argc, char** argv)
         sniffer = std::make_unique<Sniffer>(cap);
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << '\n';
-        std::cerr << "Make sure that you are root.\n";
+        if (opts.read_pcap.empty()) std::cerr << "Make sure that you are root.\n";
         return 1;
     }
 
@@ -114,6 +139,16 @@ int main(int argc, char** argv)
     std::signal(SIGTERM, on_signal);
 
     std::unique_ptr<CsvLogger> logger;
+    std::unique_ptr<PcapWriter> pcap_writer;
+    if (!opts.write_pcap.empty()) {
+        try {
+            pcap_writer = std::make_unique<PcapWriter>(opts.write_pcap);
+            std::cerr << "writing pcap to " << pcap_writer->path() << '\n';
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << '\n';
+            return 1;
+        }
+    }
     if (opts.save_csv) {
         try {
             logger = std::make_unique<CsvLogger>(default_csv_path(), opts.sf_limit);
@@ -139,6 +174,7 @@ int main(int argc, char** argv)
                 if (opts.only_https && !pkt.is_https()) return;
                 print_packet_plain(pkt);
                 if (logger) logger->log(pkt);
+                if (pcap_writer) pcap_writer->write(pkt);
                 if (limit > 0 && ++captured >= limit) sniffer->stop();
             });
         } catch (const std::exception& e) {
@@ -163,6 +199,7 @@ int main(int argc, char** argv)
 
                 tui->push(pkt);
                 if (logger) logger->log(pkt);
+                if (pcap_writer) pcap_writer->write(pkt);
 
                 if (tui->done()) sniffer->stop();
             });

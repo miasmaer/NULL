@@ -23,13 +23,16 @@ Usage: null [options]
 
 Capture options:
   -i <iface>         Interface to listen on (default: first active)
+  -r <file>          Read and replay a pcap/pcapng capture offline
+  -w <file>          Save captured packets to a pcap file
+  --speed <factor>   Offline replay speed (default: as fast as possible)
   -p <port>          Filter by port number
   --host <ip>        Filter by source or destination IP
   --filter "<expr>"  Raw BPF expression (appended to built-in filter)
   -c <n>             Stop after n packets
 
 Protocol shortcuts:
-  --dns              Show only DNS queries
+  --dns              Show DNS, mDNS, and LLMNR traffic
   --http             Show only HTTP traffic
   --https, --tls     Show only HTTPS / TLS traffic
   --icmp             Show only ICMP packets
@@ -79,6 +82,12 @@ CliOptions parse_args(int argc, char** argv)
             return argv[++i];
         };
         if      (!std::strcmp(arg, "-i"))                opts.interface  = need_next();
+        else if (!std::strcmp(arg, "-r") || !std::strcmp(arg, "--read")) opts.read_pcap = need_next();
+        else if (!std::strcmp(arg, "-w") || !std::strcmp(arg, "--write")) opts.write_pcap = need_next();
+        else if (!std::strcmp(arg, "--speed")) {
+            opts.replay_speed = std::atof(need_next());
+            if (opts.replay_speed <= 0.0) throw std::runtime_error("Replay speed must be greater than zero");
+        }
         else if (!std::strcmp(arg, "-p")) {
             int p = std::atoi(need_next());
             if (p <= 0 || p > 65535) throw std::runtime_error("Invalid port");
