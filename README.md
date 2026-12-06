@@ -7,7 +7,7 @@
    ┼#┼ ┼:┼ ┼#┼ ┼#┼    ┼:┼ ┼#┼        ┼#┼
   ┼#┼  ┼#┼#┼# ┼#┼    ┼#┼ ┼#┼        ┼#┼
  #┼#   #┼#┼# #┼#    #┼# #┼#        #┼#
-###    ####  ########  ########## ##########  version 1.0.0
+###    ####  ########  ########## ##########
 ```
 
 A lightweight, root-only command-line packet sniffer for Linux. *NULL* captures live traffic with `libpcap`, decodes it enough to be useful, and shows it either as a live-scrolling, color-coded `ncurses` dashboard or as plain streamed text — with optional CSV logging on the side.
@@ -35,12 +35,18 @@ A lightweight, root-only command-line packet sniffer for Linux. *NULL* captures 
 - **Live packet capture** via `libpcap`, in immediate mode with a configurable snapshot length and a large capture buffer for low-loss capture on busy interfaces.
 - **Protocol decoding**: Ethernet (including 802.1Q VLAN tags), ARP, IPv4, IPv6, TCP, UDP, ICMP, ICMPv6, IGMP, GRE, ESP, AH, SCTP, and OSPF.
 - **Application-layer inspection**:
-  - **DNS** query-name extraction (from the first question in non-response packets).
+  - **DNS** query-name and A/AAAA/CNAME answer extraction.
+  - **mDNS and LLMNR** message names and answer records.
+  - **DHCP** message types, client hostnames, offered/requested addresses, routers, and DNS servers.
   - **HTTP** request-line and `Host:` header parsing (method, path, hostname).
   - **TLS** ClientHello SNI extraction (TCP port 443 traffic).
   - **QUIC** Initial-packet SNI sniffing, so HTTP/3 hostnames show up too (UDP port 443 traffic).
+  - **SSH** identification banners and software versions.
+  - **SMB1/SMB2** command, request/response, session, tree, and status metadata.
 - **Two display modes**: a full-screen, color-coded, scrollable `ncurses` TUI, or a plain, pipeable text stream (`--no-color`) for logging/scripting/headless boxes.
 - **Flexible filtering**: capture-side BPF filters (port, host, raw BPF expression) combined with protocol shortcuts (`--dns`, `--http`, `--https`/`--tls`, `--icmp`), plus a hard packet-count limit.
+- **Conversation analysis**: bidirectional flow summaries, TCP stream reassembly, direction-switch timing, retransmission counts, and sequence-gap counts.
+- **Offline work**: read/replay pcap captures, write captures to pcap, and inspect packet headers, TCP flags, DNS answers, TLS SNI, payload offsets, and raw bytes in the TUI.
 - **CSV export** of every matching packet (timestamp, protocol, addresses, ports, length, service name, hostname, HTTP method/path), unlimited or capped at the first *N* packets.
 - **Interface enumeration** (`--list-interfaces`), so you don't have to guess device names.
 - **Clean shutdown** on `Ctrl+C`/`SIGTERM`, with capture and CSV totals printed on exit.
@@ -124,18 +130,22 @@ The project builds with the included `Makefile` — no CMake or other build syst
 ```bash
 git clone https://github.com/miasmaer/NULL
 cd null
+make deps       # optional: install dependencies for this distro
 make            # builds ./null
 ```
 
 Other Makefile targets:
 
 ```bash
+make deps      # detect distro and install build dependencies
 make debug      # rebuild from clean with -g -O0 -DDEBUG (for gdb/valgrind)
 make run        # build, then run with sudo
 make install    # install to /usr/local/bin/null
 make uninstall  # remove from /usr/local/bin
 make clean      # remove build/ and the null binary
 ```
+
+`make deps` supports Debian/Ubuntu, Fedora and RHEL-family systems, Arch, openSUSE, Alpine, Void, and Gentoo. It uses `sudo` when needed (or runs directly as root). Package installation is explicit; plain `make` does not install system packages.
 
 Under the hood, `make` compiles each `src/*.cpp` with:
 
@@ -156,13 +166,16 @@ g++ build/*.o -o null -lpcap -lncurses -pthread
 ```
 Capture options:
   -i <iface>         Interface to listen on (default: first active)
+  -r <file>          Read/replay a pcap or pcapng capture offline
+  -w <file>          Write matching captured packets to a pcap file
+  --speed <factor>   Pace offline replay (default: as fast as possible)
   -p <port>          Filter by port number
   --host <ip>        Filter by source or destination IP
   --filter "<expr>"  Raw BPF expression (appended to built-in filter)
   -c <n>             Stop after n packets
 
 Protocol shortcuts:
-  --dns              Show only DNS queries
+  --dns              Show DNS, mDNS, and LLMNR traffic
   --http             Show only HTTP traffic
   --https, --tls     Show only HTTPS / TLS traffic
   --icmp             Show only ICMP packets
@@ -186,7 +199,8 @@ Notes:
 
 - The protocol shortcuts (`--dns`, `--http`, `--https`/`--tls`, `--icmp`) are combined with **OR** logic against each other, but everything is **AND**ed with `-p`, `--host`, and `--filter`. For example, `-p 8080 --http` captures traffic on port 8080 **and** matching the HTTP shortcut's BPF clause.
 - `--sf` without a following number logs every matching packet for the whole session; `--sf 500` stops writing new CSV rows after 500 (capture itself continues until you quit or `-c` is hit).
-- Other arguments will be added soon.
+- TUI search accepts composable terms such as `proto:TLS host:google.com port:443 dir:TO text:ClientHello`; terms are ANDed and quotes preserve spaces.
+- Press `W` to append the active filter to `~/.config/null/filters`; `R` cycles through saved filters.
 
 ## Usage
 
@@ -220,6 +234,12 @@ sudo ./null --sf 500
 # Log everything to CSV, uncapped
 sudo ./null --sf
 
+# Open an existing capture and replay at half speed
+sudo ./null -r session.pcap --speed 0.5
+
+# Capture traffic to a pcap file for later analysis
+sudo ./null -i eth0 -w session.pcap
+
 # Headless/plain output, good for piping or logging to a file
 sudo ./null -i eth0 --no-color > capture.log
 
@@ -227,7 +247,7 @@ sudo ./null -i eth0 --no-color > capture.log
 sudo ./null --list-interfaces
 ```
 
-**The TUI** (default mode, unless `--no-color` is passed) shows a header bar (interface, filter, clock), live protocol-count "pills" (DNS/HTTP/TLS/UDP/ICMP/TCP/ARP/other) with total packet and byte counts, and a scrolling, color-coded packet table (time, protocol, source, destination, service, and a hostname/HTTP/length info column).
+**The TUI** (default mode, unless `--no-color` is passed) shows live protocol counts and a numbered, color-coded packet table with separate source, destination, service, host, info, and length columns. The host column marks direction as `TO` or `FROM`; names come from HTTP Host headers, TLS SNI, and observed DNS answers, with IP endpoints as a fallback. DNS and directly observed hostname mappings are applied to earlier rows in the same capture too. The explorer groups traffic into direction-labeled host folders. Captured rows and packet bytes remain in the session history. The lower pane shows packet hex/ASCII or, in flow mode, a reconstructed TCP stream and a recent conversation timeline. Search supports field terms such as `proto:TLS host:google.com port:443 dir:TO text:GET`; multiple terms are combined. `W` saves the current filter to `~/.config/null/filters`, and `R` cycles through saved filters.
 
 Keybindings:
 
@@ -239,9 +259,23 @@ Keybindings:
 | `Page Down`       | Scroll down one page   |
 | `Page Up`         | Scroll up one page     |
 | `g` / `Home`      | Jump to top            |
-| `G` / `End`       | Jump to bottom (latest)|
+| `G` / `End`       | Follow latest traffic  |
+| `Alt+S` / `s`     | Search or filter lines |
+| `c`               | Clear search           |
+| `H`               | Resume live traffic and clear the search |
+| `F`               | Toggle packet and conversation-flow views |
+| `I`               | Open a detailed packet inspector with raw bytes |
+| `B` (flow view)   | Switch reconstructed TCP stream direction |
+| `W` / `R`         | Save the current filter / load the next saved filter |
+| Mouse click       | Select a packet for its hex/ASCII and host details |
+| Click protocol pill | Filter the list and tree by that protocol; click again to clear |
+| `Tab` / click tree | Focus the tree; use mouse wheel, arrows, or Page Up/Down to scroll |
+
+In flow view, rows include packet and byte totals, duration, last direction-turn interval, retransmissions, and sequence gaps. Select a row to inspect its reconstructed stream and recent packet timeline.
 
 **CSV output** (`--sf`) is written to `NULL_capture_YYYYMMDD_HHMMSS.csv` in the current directory, with columns: `time, proto, src_ip, src_port, dst_ip, dst_port, length, service, hostname, http_method, http_path`.
+
+Pcap files are read with `-r <file>` and written with `-w <file>`. Offline replay runs as fast as possible by default; `--speed 1` replays using recorded packet timing. In the TUI, `F` opens the flow table, where each flow shows packet/byte totals, duration, last direction-turn interval, retransmissions, and sequence gaps. Select a flow to see reconstructed TCP bytes and its recent packet timeline. `I` opens packet headers and decoded protocol details; the raw frame hex/ASCII is included in the inspector.
 
 ## Bug reports
 
